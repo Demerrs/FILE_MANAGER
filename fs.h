@@ -1,4 +1,3 @@
-/* fs.h - Modulul 2: "Core" */
 #ifndef FS_H
 #define FS_H
 
@@ -30,5 +29,7 @@ int fs_create_file(const char *path);
 int fs_create_dir(const char *path);
 int fs_delete(const char *path);
 int fs_create_symlink(const char *target, const char *linkpath);
+int fs_chmod(const char *path, mode_t mode);
+int fs_read_file(const char *path, size_t max, char **out, size_t *len, int *truncated);
 
 #endif

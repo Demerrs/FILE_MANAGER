@@ -1,4 +1,3 @@
-/* ui.c - Module 1: "UI" */
 #define _DEFAULT_SOURCE
 #include "ui.h"
 
@@ -8,6 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#define VIEW_MAX (8u * 1024 * 1024)
+
+typedef struct {
+    const char *key;
+    const char *label;
+    int optional;
+} Hint;
 
 enum { CP_DIR = 1, CP_LINK, CP_SEL, CP_ERR, CP_ACTIVE, CP_OK, CP_KEY };
 
@@ -53,6 +60,20 @@ static void human_size(off_t sz, char *buf, size_t n)
     while (v >= 1024 && i < 4) { v /= 1024; i++; }
     if (i == 0) snprintf(buf, n, "%lld%s", (long long)sz, u[i]);
     else        snprintf(buf, n, "%.1f%s", v, u[i]);
+}
+
+static int utf8_prefix(const char *s, int maxcols, int *cols)
+{
+    int i = 0, c = 0;
+    while (s[i]) {
+        if (((unsigned char)s[i] & 0xC0) != 0x80) {
+            if (c == maxcols) break;
+            c++;
+        }
+        i++;
+    }
+    *cols = c;
+    return i;
 }
 
 static void draw_panel(Panel *p, int x, int w, int h, int active)
@@ -107,9 +128,12 @@ static void draw_panel(Panel *p, int x, int w, int h, int active)
         int name_w = inner_w - 19;
         if (name_w < 5) name_w = 5;
 
+        int name_cols;
+        int name_bytes = utf8_prefix(e->name, name_w - 1, &name_cols);
+
         attron(attr);
-        mvprintw(1 + r, x + 1, "%c%-*.*s %7s %s",
-                 prefix, name_w - 1, name_w - 1, e->name, size_s, perm);
+        mvprintw(1 + r, x + 1, "%c%.*s%*s %7s %s",
+                 prefix, name_bytes, e->name, name_w - 1 - name_cols, "", size_s, perm);
         attroff(attr);
     }
 
@@ -127,58 +151,77 @@ static void draw_panel(Panel *p, int x, int w, int h, int active)
     }
 }
 
-static void draw_hints(int y, int W)
+static void draw_hint_bar(WINDOW *win, int y, int W, const Hint *hints, int n)
 {
-    static const char *hints[][2] = {
-        { "Tab",  "Panel"  },
-        { "Ent",  "Open"   },
-        { "Bksp", "Up"     },
-        { "S",    "Sort"   },
-        { "N",    "File"   },
-        { "M",    "Dir"    },
-        { "L",    "Link"   },
-        { "D",    "Delete" },
-        { "R",    "Reload" },
-        { "Q",    "Quit"   },
-    };
-    int n = sizeof hints / sizeof hints[0];
-
     int left  = 1;
     int avail = W - 2;
 
-    int text = 0;
-    for (int i = 0; i < n; i++)
-        text += (int)strlen(hints[i][0]) + 1 + (int)strlen(hints[i][1]);
+    static const int tries[4][2] = { { 0, 1 }, { 1, 1 }, { 0, 0 }, { 1, 0 } };
+    int skip_optional = 0, pad = 0, text = 0, count = 0;
+    for (int t = 0; t < 4; t++) {
+        skip_optional = tries[t][0];
+        pad = tries[t][1];
+        text = 0;
+        count = 0;
+        for (int i = 0; i < n; i++) {
+            if (skip_optional && hints[i].optional) continue;
+            text += (int)strlen(hints[i].key) + 1 + (int)strlen(hints[i].label);
+            count++;
+        }
+        if (text + 2 * count * pad + (count - 1) <= avail) break;
+    }
 
-    int pad = (avail >= text + 2 * n + (n - 1)) ? 1 : 0;
-    int used = text + 2 * n * pad;
-    int gaps = n - 1;
+    int used = text + 2 * count * pad;
+    int gaps = (count > 1) ? count - 1 : 1;
     int gap  = (avail > used) ? (avail - used) / gaps : 1;
     int rest = (avail > used) ? (avail - used) % gaps : 0;
     if (gap < 1) gap = 1;
 
-    move(y, 0);
-    clrtoeol();
+    wmove(win, y, 0);
+    wclrtoeol(win);
 
-    int x = left;
+    int x = left, k = 0;
     for (int i = 0; i < n; i++) {
-        const char *key   = hints[i][0];
-        const char *label = hints[i][1];
+        if (skip_optional && hints[i].optional) continue;
+        const char *key   = hints[i].key;
+        const char *label = hints[i].label;
         int keyw  = (int)strlen(key) + 2 * pad;
         int itemw = keyw + 1 + (int)strlen(label);
         if (x + itemw > left + avail) break;
 
-        attron(COLOR_PAIR(CP_KEY));
-        mvprintw(y, x, "%*s%s%*s", pad, "", key, pad, "");
-        attroff(COLOR_PAIR(CP_KEY));
+        wattron(win, COLOR_PAIR(CP_KEY));
+        mvwprintw(win, y, x, "%*s%s%*s", pad, "", key, pad, "");
+        wattroff(win, COLOR_PAIR(CP_KEY));
 
-        mvprintw(y, x + keyw, " %s", label);
+        mvwprintw(win, y, x + keyw, " %s", label);
 
-        x += itemw + gap + (i < rest ? 1 : 0);
+        x += itemw + gap + (k < rest ? 1 : 0);
+        k++;
     }
 }
 
-void ui_draw(AppState *s)
+static const Hint main_hints[] = {
+    { "Tab",  "Panel",  0 },
+    { "Ent",  "Open",   1 },
+    { "Bksp", "Up",     1 },
+    { "S",    "Sort",   0 },
+    { "N",    "File",   0 },
+    { "M",    "Dir",    0 },
+    { "L",    "Link",   0 },
+    { "D",    "Delete", 0 },
+    { "P",    "Perm",   0 },
+    { "V",    "View",   0 },
+    { "R",    "Reload", 0 },
+    { "Q",    "Quit",   0 },
+};
+
+static const Hint view_hints[] = {
+    { "Up/Dn", "Line",   0 },
+    { "Lt/Rt", "Scroll", 0 },
+    { "Q",     "Close",  0 },
+};
+
+static void draw_panels(AppState *s)
 {
     int H, W;
     getmaxyx(stdscr, H, W);
@@ -188,9 +231,16 @@ void ui_draw(AppState *s)
     int lw = W / 2;
     draw_panel(&s->panels[0], 0,  lw,     ph, s->active == 0);
     draw_panel(&s->panels[1], lw, W - lw, ph, s->active == 1);
+}
 
-    draw_hints(H - 1, W);
+void ui_draw(AppState *s)
+{
+    int H, W;
+    getmaxyx(stdscr, H, W);
+    (void)H;
 
+    draw_panels(s);
+    draw_hint_bar(stdscr, H - 1, W, main_hints, sizeof main_hints / sizeof main_hints[0]);
     refresh();
 }
 
@@ -374,6 +424,228 @@ static void do_symlink(AppState *s)
     panel_reload(&s->panels[!s->active]);
 }
 
+static int ui_permissions(const char *name, mode_t mode, mode_t *out)
+{
+    static const char *who[] = { "Owner", "Group", "Others" };
+    static const char *what[] = { "Read", "Write", "Exec" };
+
+    WINDOW *win = popup_open(13, 46, "Permissions", CP_OK);
+    int w = getmaxx(win);
+    mode_t perms = mode & 0777;
+    int row = 0, col = 0, result = -1;
+
+    while (result < 0) {
+        mvwprintw(win, 2, 2, "File: %.*s", w - 10, name);
+
+        for (int j = 0; j < 3; j++)
+            mvwprintw(win, 4, 12 + 7 * j, "%s", what[j]);
+
+        for (int i = 0; i < 3; i++) {
+            mvwprintw(win, 5 + i, 2, "%-8s", who[i]);
+            for (int j = 0; j < 3; j++) {
+                mode_t bit = 1u << (8 - (i * 3 + j));
+                if (i == row && j == col) wattron(win, A_REVERSE);
+                mvwprintw(win, 5 + i, 12 + 7 * j, "[%c]", (perms & bit) ? 'x' : ' ');
+                if (i == row && j == col) wattroff(win, A_REVERSE);
+            }
+        }
+
+        char ps[10];
+        perm_string(perms, ps);
+        mvwprintw(win, 9, 2, "Mode: %04o   %s", (unsigned)((mode & 07000) | perms), ps);
+        mvwprintw(win, 11, 2, "Space: toggle  Enter: save  Esc: cancel");
+        wrefresh(win);
+
+        int ch = wgetch(win);
+        switch (ch) {
+        case KEY_UP:    if (row > 0) row--; break;
+        case KEY_DOWN:  if (row < 2) row++; break;
+        case KEY_LEFT:  if (col > 0) col--; break;
+        case KEY_RIGHT: if (col < 2) col++; break;
+        case ' ': case 'x': case 'X':
+            perms ^= 1u << (8 - (row * 3 + col));
+            break;
+        case '\n': case KEY_ENTER:
+            result = 1;
+            break;
+        case 27: case 'q': case 'Q':
+            result = 0;
+            break;
+        }
+    }
+    popup_close(win);
+    if (result) *out = perms;
+    return result;
+}
+
+static void do_chmod(AppState *s)
+{
+    Panel *p = &s->panels[s->active];
+    if (p->count == 0) return;
+    FileEntry *e = &p->entries[p->selected];
+
+    if (strcmp(e->name, "..") == 0) {
+        ui_message("Permissions", "Select a file or a directory first.");
+        return;
+    }
+    if (e->type == FT_SYMLINK) {
+        ui_message("Permissions", "Symlinks have no permissions of their own.");
+        return;
+    }
+
+    mode_t perms;
+    if (!ui_permissions(e->name, e->mode, &perms)) return;
+    if (perms == (e->mode & 0777)) return;
+
+    if (panel_chmod_selected(p, perms) < 0)
+        ui_message("Error", p->error);
+    panel_reload(&s->panels[!s->active]);
+}
+
+static void view_line(WINDOW *win, int y, int x, int W, const char *s, size_t n, int hscroll)
+{
+    char out[2048];
+    int o = 0, col = 0;
+
+    for (size_t i = 0; i < n && col < hscroll + W && o < (int)sizeof out - 8; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\t') {
+            int next = (col / 8 + 1) * 8;
+            while (col < next && col < hscroll + W) {
+                if (col >= hscroll) out[o++] = ' ';
+                col++;
+            }
+            continue;
+        }
+        if (c == '\r') continue;
+        if ((c & 0xC0) == 0x80) {
+            if (col > hscroll) out[o++] = (char)c;
+            continue;
+        }
+        if (c < 32 || c == 127) c = '.';
+        if (col >= hscroll) out[o++] = (char)c;
+        col++;
+    }
+    mvwaddnstr(win, y, x, out, o);
+}
+
+static void ui_view(AppState *s, const char *name, const char *buf, size_t len, int truncated)
+{
+    size_t cap = 1024, nlines = 1;
+    size_t *starts = malloc(cap * sizeof *starts);
+    if (!starts) return;
+    starts[0] = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] == '\n' && i + 1 < len) {
+            if (nlines == cap) {
+                cap *= 2;
+                size_t *tmp = realloc(starts, cap * sizeof *starts);
+                if (!tmp) break;
+                starts = tmp;
+            }
+            starts[nlines++] = i + 1;
+        }
+    }
+
+    WINDOW *win = newwin(1, 1, 0, 0);
+    keypad(win, TRUE);
+    size_t top = 0;
+    int hscroll = 0;
+
+    for (;;) {
+        int H, W;
+        getmaxyx(stdscr, H, W);
+        int lw = W / 2;
+        int vx = (s->active == 0) ? lw : 0;
+        int vw = (s->active == 0) ? W - lw : lw;
+        int vh = H - 1;
+
+        draw_panels(s);
+        draw_hint_bar(stdscr, H - 1, W, view_hints, sizeof view_hints / sizeof view_hints[0]);
+        wnoutrefresh(stdscr);
+
+        wresize(win, vh, vw);
+        mvwin(win, 0, vx);
+        werase(win);
+
+        size_t rows = (vh > 3) ? (size_t)(vh - 3) : 1;
+        int inner_w = vw - 2;
+
+        if (nlines <= rows)            top = 0;
+        else if (top > nlines - rows)  top = nlines - rows;
+
+        wattron(win, A_BOLD);
+        box(win, 0, 0);
+        wattroff(win, A_BOLD);
+
+        int maxt = vw - 6;
+        wattron(win, COLOR_PAIR(CP_OK) | A_REVERSE | A_BOLD);
+        mvwprintw(win, 0, 2, " %.*s ", maxt, name);
+        wattroff(win, COLOR_PAIR(CP_OK) | A_REVERSE | A_BOLD);
+
+        for (size_t r = 0; r < rows && top + r < nlines; r++) {
+            size_t a = starts[top + r];
+            size_t b = (top + r + 1 < nlines) ? starts[top + r + 1] - 1 : len;
+            if (b > a && buf[b - 1] == '\n') b--;
+            view_line(win, 1 + (int)r, 1, inner_w, buf + a, b - a, hscroll);
+        }
+
+        size_t last = (top + rows < nlines) ? top + rows : nlines;
+        mvwprintw(win, vh - 2, 1, "%.*s", inner_w, "");
+        mvwprintw(win, vh - 2, 1, "Lines %zu-%zu of %zu%s",
+                  top + 1, last, nlines, truncated ? " (first 8 MB)" : "");
+
+        wnoutrefresh(win);
+        doupdate();
+
+        int ch = wgetch(win);
+        if (ch == 'q' || ch == 'Q' || ch == 27 || ch == KEY_F(3) || ch == KEY_F(10)) break;
+        switch (ch) {
+        case KEY_UP:    if (top > 0) top--; break;
+        case KEY_DOWN:  top++; break;
+        case KEY_PPAGE: top = (top > rows) ? top - rows : 0; break;
+        case KEY_NPAGE: case ' ': top += rows; break;
+        case KEY_HOME:  top = 0; hscroll = 0; break;
+        case KEY_END:   top = nlines; break;
+        case KEY_LEFT:  hscroll = (hscroll > 8) ? hscroll - 8 : 0; break;
+        case KEY_RIGHT: hscroll += 8; break;
+        }
+    }
+
+    delwin(win);
+    touchwin(stdscr);
+    free(starts);
+}
+
+static void do_view(AppState *s)
+{
+    Panel *p = &s->panels[s->active];
+    if (p->count == 0) return;
+    FileEntry *e = &p->entries[p->selected];
+
+    if (e->type == FT_DIRECTORY) {
+        ui_message("View", "Select a file to view.");
+        return;
+    }
+
+    char *buf;
+    size_t len;
+    int truncated;
+    if (panel_read_selected(p, VIEW_MAX, &buf, &len, &truncated) < 0) {
+        ui_message("Error", p->error);
+        p->error[0] = '\0';
+        return;
+    }
+
+    size_t probe = (len < 8192) ? len : 8192;
+    if (memchr(buf, '\0', probe)) {
+        ui_message("View", "This is a binary file, not a text file.");
+    } else {
+        ui_view(s, e->name, buf, len, truncated);
+    }
+    free(buf);
+}
+
 int ui_handle_key(AppState *s, int ch)
 {
     Panel *p = &s->panels[s->active];
@@ -408,7 +680,8 @@ int ui_handle_key(AppState *s, int ch)
         p->selected = p->count ? p->count - 1 : 0;
         break;
     case '\n': case KEY_ENTER:
-        panel_enter(p);
+        if (!panel_enter(p) && p->count && p->entries[p->selected].type != FT_DIRECTORY)
+            do_view(s);
         break;
     case KEY_BACKSPACE: case 127: case 8: {
         char up[PATH_MAX + 4];
@@ -430,6 +703,12 @@ int ui_handle_key(AppState *s, int ch)
         break;
     case 'd': case 'D': case KEY_DC: case KEY_F(8):
         do_delete(s);
+        break;
+    case 'p': case 'P':
+        do_chmod(s);
+        break;
+    case 'v': case 'V': case KEY_F(3):
+        do_view(s);
         break;
     case 'r': case 'R':
         panel_reload(p);

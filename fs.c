@@ -1,4 +1,3 @@
-/* fs.c - Modulul 2: "Core" */
 #define _DEFAULT_SOURCE
 #include "fs.h"
 
@@ -99,7 +98,6 @@ void fs_free_entries(FileEntry *entries, size_t count)
 
 int fs_create_file(const char *path)
 {
-
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) return -1;
     return close(fd);
@@ -108,6 +106,64 @@ int fs_create_file(const char *path)
 int fs_create_symlink(const char *target, const char *linkpath)
 {
     return symlink(target, linkpath);
+}
+
+int fs_chmod(const char *path, mode_t mode)
+{
+    return chmod(path, mode);
+}
+
+int fs_read_file(const char *path, size_t max, char **out, size_t *len, int *truncated)
+{
+    *out = NULL;
+    *len = 0;
+    *truncated = 0;
+
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return -1;
+
+    struct stat st;
+    if (fstat(fd, &st) < 0) { int e = errno; close(fd); errno = e; return -1; }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL;
+        return -1;
+    }
+
+    size_t cap = 4096, n = 0;
+    char *buf = malloc(cap);
+    if (!buf) { close(fd); errno = ENOMEM; return -1; }
+
+    for (;;) {
+        if (n == cap) {
+            if (cap >= max) {
+                char c;
+                if (read(fd, &c, 1) > 0) *truncated = 1;
+                break;
+            }
+            size_t ncap = (cap * 2 > max) ? max : cap * 2;
+            char *tmp = realloc(buf, ncap);
+            if (!tmp) { free(buf); close(fd); errno = ENOMEM; return -1; }
+            buf = tmp;
+            cap = ncap;
+        }
+        ssize_t r = read(fd, buf + n, cap - n);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            free(buf);
+            close(fd);
+            errno = e;
+            return -1;
+        }
+        if (r == 0) break;
+        n += (size_t)r;
+    }
+    close(fd);
+
+    *out = buf;
+    *len = n;
+    return 0;
 }
 
 int fs_create_dir(const char *path)

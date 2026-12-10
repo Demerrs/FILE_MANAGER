@@ -1,4 +1,3 @@
-/* state.c - Modulul 3: "I/O" */
 #define _DEFAULT_SOURCE
 #include "state.h"
 
@@ -139,9 +138,9 @@ int panel_reload(Panel *p)
     return 0;
 }
 
-void panel_enter(Panel *p)
+int panel_enter(Panel *p)
 {
-    if (p->count == 0) return;
+    if (p->count == 0) return 0;
     FileEntry *e = &p->entries[p->selected];
 
     int is_dir = (e->type == FT_DIRECTORY);
@@ -157,12 +156,13 @@ void panel_enter(Panel *p)
         }
         free(full);
     }
-    if (!is_dir) return;
+    if (!is_dir) return 0;
 
     char *target = fs_join(p->path, e->name);
-    if (!target) return;
+    if (!target) return 0;
     panel_load(p, target);
     free(target);
+    return 1;
 }
 
 int panel_delete_selected(Panel *p)
@@ -252,6 +252,65 @@ int panel_create_symlink(Panel *p, const char *target, const char *name)
 
     panel_reload(p);
     select_by_name(p, name);
+    return 0;
+}
+
+int panel_chmod_selected(Panel *p, mode_t perms)
+{
+    if (p->count == 0) return -1;
+    FileEntry *e = &p->entries[p->selected];
+    if (strcmp(e->name, "..") == 0) {
+        snprintf(p->error, sizeof p->error, "Cannot change \"..\"");
+        return -1;
+    }
+    if (e->type == FT_SYMLINK) {
+        snprintf(p->error, sizeof p->error, "Symlinks have no permissions of their own");
+        return -1;
+    }
+
+    char *full = fs_join(p->path, e->name);
+    if (!full) {
+        snprintf(p->error, sizeof p->error, "%s", strerror(ENOMEM));
+        return -1;
+    }
+
+    mode_t mode = (e->mode & 07000) | (perms & 0777);
+    int rc  = fs_chmod(full, mode);
+    int err = errno;
+    free(full);
+
+    panel_reload(p);
+
+    if (rc < 0) {
+        snprintf(p->error, sizeof p->error, "chmod failed: %s", strerror(err));
+        return -1;
+    }
+    return 0;
+}
+
+int panel_read_selected(Panel *p, size_t max, char **buf, size_t *len, int *truncated)
+{
+    *buf = NULL;
+    if (p->count == 0) return -1;
+    FileEntry *e = &p->entries[p->selected];
+
+    char *full = fs_join(p->path, e->name);
+    if (!full) {
+        snprintf(p->error, sizeof p->error, "%s", strerror(ENOMEM));
+        return -1;
+    }
+
+    int rc  = fs_read_file(full, max, buf, len, truncated);
+    int err = errno;
+    free(full);
+
+    if (rc < 0) {
+        if (err == EINVAL)
+            snprintf(p->error, sizeof p->error, "Not a regular file");
+        else
+            snprintf(p->error, sizeof p->error, "Cannot open: %s", strerror(err));
+        return -1;
+    }
     return 0;
 }
 
