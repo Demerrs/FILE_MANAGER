@@ -1,4 +1,3 @@
-/* main.c */
 #include <locale.h>
 #include <ncurses.h>
 #include <stdio.h>
@@ -38,6 +37,7 @@ int main(int argc, char **argv)
 
     AppState s;
     memset(&s, 0, sizeof s);
+    copy_init(&s.job);
     panel_init(&s.panels[0], argc >= 2 ? argv[1] : ".");
     panel_init(&s.panels[1], argc >= 3 ? argv[2] : ".");
 
@@ -48,6 +48,12 @@ int main(int argc, char **argv)
         running = ui_handle_key(&s, getch());
     }
     ui_shutdown();
+
+    if (s.job.active) {
+        copy_cancel(&s.job);
+        copy_finish(&s.job);
+    }
+    copy_destroy(&s.job);
 
     panel_free(&s.panels[0]);
     panel_free(&s.panels[1]);

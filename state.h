@@ -3,6 +3,7 @@
 
 #include <limits.h>
 #include "fs.h"
+#include "copy.h"
 
 typedef enum { SORT_NAME, SORT_SIZE, SORT_DATE } SortMode;
 
@@ -17,8 +18,9 @@ typedef struct {
 } Panel;
 
 typedef struct {
-    Panel panels[2];
-    int   active;
+    Panel   panels[2];
+    int     active;
+    CopyJob job;
 } AppState;
 
 void panel_init(Panel *p, const char *path);

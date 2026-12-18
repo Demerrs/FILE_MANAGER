@@ -13,6 +13,7 @@
 typedef struct {
     const char *key;
     const char *label;
+    const char *short_label;
     int optional;
 } Hint;
 
@@ -26,6 +27,7 @@ void ui_init(void)
     keypad(stdscr, TRUE);
     curs_set(0);
     set_escdelay(25);
+    timeout(100);
     if (has_colors()) {
         start_color();
         use_default_colors();
@@ -151,21 +153,26 @@ static void draw_panel(Panel *p, int x, int w, int h, int active)
     }
 }
 
+static const char *hint_label(const Hint *h, int compact)
+{
+    return (compact && h->short_label) ? h->short_label : h->label;
+}
+
 static void draw_hint_bar(WINDOW *win, int y, int W, const Hint *hints, int n)
 {
     int left  = 1;
     int avail = W - 2;
 
     static const int tries[4][2] = { { 0, 1 }, { 1, 1 }, { 0, 0 }, { 1, 0 } };
-    int skip_optional = 0, pad = 0, text = 0, count = 0;
+    int compact = 0, pad = 0, text = 0, count = 0;
     for (int t = 0; t < 4; t++) {
-        skip_optional = tries[t][0];
+        compact = tries[t][0];
         pad = tries[t][1];
         text = 0;
         count = 0;
         for (int i = 0; i < n; i++) {
-            if (skip_optional && hints[i].optional) continue;
-            text += (int)strlen(hints[i].key) + 1 + (int)strlen(hints[i].label);
+            if (compact && hints[i].optional) continue;
+            text += (int)strlen(hints[i].key) + 1 + (int)strlen(hint_label(&hints[i], compact));
             count++;
         }
         if (text + 2 * count * pad + (count - 1) <= avail) break;
@@ -182,9 +189,9 @@ static void draw_hint_bar(WINDOW *win, int y, int W, const Hint *hints, int n)
 
     int x = left, k = 0;
     for (int i = 0; i < n; i++) {
-        if (skip_optional && hints[i].optional) continue;
+        if (compact && hints[i].optional) continue;
         const char *key   = hints[i].key;
-        const char *label = hints[i].label;
+        const char *label = hint_label(&hints[i], compact);
         int keyw  = (int)strlen(key) + 2 * pad;
         int itemw = keyw + 1 + (int)strlen(label);
         if (x + itemw > left + avail) break;
@@ -201,25 +208,75 @@ static void draw_hint_bar(WINDOW *win, int y, int W, const Hint *hints, int n)
 }
 
 static const Hint main_hints[] = {
-    { "Tab",  "Panel",  0 },
-    { "Ent",  "Open",   1 },
-    { "Bksp", "Up",     1 },
-    { "S",    "Sort",   0 },
-    { "N",    "File",   0 },
-    { "M",    "Dir",    0 },
-    { "L",    "Link",   0 },
-    { "D",    "Delete", 0 },
-    { "P",    "Perm",   0 },
-    { "V",    "View",   0 },
-    { "R",    "Reload", 0 },
-    { "Q",    "Quit",   0 },
+    { "Tab",  "Panel",  NULL,  0 },
+    { "Ent",  "Open",   NULL,  1 },
+    { "Bksp", "Up",     NULL,  1 },
+    { "S",    "Sort",   NULL,  0 },
+    { "N",    "File",   NULL,  0 },
+    { "M",    "Dir",    NULL,  0 },
+    { "L",    "Link",   NULL,  0 },
+    { "C",    "Copy",   NULL,  0 },
+    { "X",    "Move",   NULL,  0 },
+    { "D",    "Delete", "Del", 0 },
+    { "P",    "Perm",   NULL,  0 },
+    { "V",    "View",   NULL,  0 },
+    { "R",    "Reload", NULL,  1 },
+    { "Q",    "Quit",   NULL,  0 },
 };
 
 static const Hint view_hints[] = {
-    { "Up/Dn", "Line",   0 },
-    { "Lt/Rt", "Scroll", 0 },
-    { "Q",     "Close",  0 },
+    { "Up/Dn", "Line",   NULL, 0 },
+    { "Lt/Rt", "Scroll", NULL, 0 },
+    { "Q",     "Close",  NULL, 0 },
 };
+
+static void draw_progress(int y, int W, CopyJob *job)
+{
+    off_t copied, total;
+    int finished;
+    copy_status(job, &copied, &total, &finished);
+
+    int pct = (total > 0) ? (int)(copied * 100 / total) : (finished ? 100 : 0);
+    if (pct > 100) pct = 100;
+
+    char done_s[16], total_s[16], sizes[64];
+    human_size(copied, done_s, sizeof done_s);
+    human_size(total, total_s, sizeof total_s);
+    snprintf(sizes, sizeof sizes, " %3d%%  %s / %s ", pct, done_s, total_s);
+
+    char what[64];
+    snprintf(what, sizeof what, " %s %.40s ", job->is_move ? "Moving" : "Copying", job->name);
+
+    int fixed  = (int)strlen(what) + (int)strlen(sizes) + 2 + 12;
+    int bar_w  = W - 2 - fixed;
+    if (bar_w < 10) bar_w = 10;
+    int filled = bar_w * pct / 100;
+
+    move(y, 0);
+    clrtoeol();
+
+    attron(A_BOLD);
+    mvprintw(y, 1, "%s", what);
+    attroff(A_BOLD);
+
+    int x = 1 + (int)strlen(what);
+    mvaddch(y, x++, '[');
+    attron(COLOR_PAIR(CP_KEY));
+    for (int i = 0; i < filled; i++) mvaddch(y, x++, ' ');
+    attroff(COLOR_PAIR(CP_KEY));
+    for (int i = filled; i < bar_w; i++) mvaddch(y, x++, ACS_CKBOARD);
+    mvaddch(y, x++, ']');
+
+    mvprintw(y, x, "%s", sizes);
+    x += (int)strlen(sizes);
+
+    if (x + 11 <= W) {
+        attron(COLOR_PAIR(CP_KEY));
+        mvprintw(y, x + 1, " Esc ");
+        attroff(COLOR_PAIR(CP_KEY));
+        mvprintw(y, x + 6, " Stop");
+    }
+}
 
 static void draw_panels(AppState *s)
 {
@@ -240,7 +297,10 @@ void ui_draw(AppState *s)
     (void)H;
 
     draw_panels(s);
-    draw_hint_bar(stdscr, H - 1, W, main_hints, sizeof main_hints / sizeof main_hints[0]);
+    if (s->job.active)
+        draw_progress(H - 1, W, &s->job);
+    else
+        draw_hint_bar(stdscr, H - 1, W, main_hints, sizeof main_hints / sizeof main_hints[0]);
     refresh();
 }
 
@@ -646,6 +706,57 @@ static void do_view(AppState *s)
     free(buf);
 }
 
+static void do_transfer(AppState *s, int is_move)
+{
+    Panel *p = &s->panels[s->active];
+    Panel *q = &s->panels[!s->active];
+    const char *what = is_move ? "Move" : "Copy";
+
+    if (s->job.active) {
+        ui_message(what, "Wait until the current copy finishes.");
+        return;
+    }
+    if (p->count == 0 || strcmp(p->entries[p->selected].name, "..") == 0) {
+        ui_message(what, "Select a file or a directory first.");
+        return;
+    }
+
+    const char *name = p->entries[p->selected].name;
+    char line1[300];
+    snprintf(line1, sizeof line1, "%s \"%.200s\" to:", what, name);
+    if (!ui_confirm(what, line1, q->path, CP_OK, 1)) return;
+
+    if (copy_start(&s->job, p->path, name, q->path, is_move) < 0)
+        ui_message("Error", s->job.message);
+}
+
+static void check_job(AppState *s)
+{
+    if (!s->job.active) return;
+
+    off_t copied, total;
+    int finished;
+    copy_status(&s->job, &copied, &total, &finished);
+    if (!finished) return;
+
+    int rc = copy_finish(&s->job);
+    panel_reload(&s->panels[0]);
+    panel_reload(&s->panels[1]);
+    ui_draw(s);
+
+    if (rc < 0)
+        ui_message("Error", s->job.message);
+    else if (rc > 0)
+        ui_message(s->job.is_move ? "Move" : "Copy", "Stopped. The partial copy was deleted.");
+}
+
+static int ask_stop_job(AppState *s, const char *line1, const char *line2)
+{
+    if (!ui_confirm(s->job.is_move ? "Move" : "Copy", line1, line2, CP_ERR, 0)) return 0;
+    copy_cancel(&s->job);
+    return 1;
+}
+
 int ui_handle_key(AppState *s, int ch)
 {
     Panel *p = &s->panels[s->active];
@@ -654,9 +765,30 @@ int ui_handle_key(AppState *s, int ch)
     (void)W;
     size_t page = (H > 5) ? (size_t)(H - 5) : 1;
 
+    check_job(s);
+    if (ch == ERR) return 1;
+
     switch (ch) {
     case 'q': case 'Q':
+        if (s->job.active) {
+            if (!ask_stop_job(s, "A copy is still running.", "Stop it and quit?")) break;
+            copy_finish(&s->job);
+        }
         return 0;
+    case 27:
+        if (s->job.active) {
+            char line1[300];
+            snprintf(line1, sizeof line1, "Stop %s \"%.200s\"?",
+                     s->job.is_move ? "moving" : "copying", s->job.name);
+            ask_stop_job(s, line1, "The partial copy will be deleted.");
+        }
+        break;
+    case 'c': case 'C': case KEY_F(5):
+        do_transfer(s, 0);
+        break;
+    case 'x': case 'X': case KEY_F(6):
+        do_transfer(s, 1);
+        break;
     case '\t':
         s->active ^= 1;
         break;
